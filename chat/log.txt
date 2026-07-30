@@ -1,0 +1,30 @@
+./server.exe
+Chat server listening on port 8888...
+*** Alice has joined
+Alice: Hi, this is Alice
+*** Bob has joined
+Bob: Hi Alice, This is Bob
+Bob: Nice to meet you
+Alice: Nice
+
+./client.exe
+Connected to 127.0.0.1:8888
+Name: Alice
+You: Hi, this is Alice
+*** Bob has joined
+Bob: Hi Alice, This is Bob
+Bob: Nice to meet you
+You: Nice
+*** Disconnected from server ***
+
+./client.exe
+Connected to 127.0.0.1:8888
+*** Alice has joined
+Alice: Hi, this is Alice
+Bob
+*** Alice has joined
+Alice: Hi, this is Alice
+Hi Alice, This is Bob
+You: Nice to meet you
+Alice: Nice
+*** Disconnected from server ***
