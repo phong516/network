@@ -1,17 +1,19 @@
-#include <sys/socket.h>     /* socket, bind, listen, accept */
-#include <netinet/in.h>     /* sockaddr_in, htons, INADDR_ANY */
-#include <arpa/inet.h>      /* inet_pton, inet_ntop */
-#include <sys/epoll.h>      /* epoll_create, epoll_ctl, epoll_wait */
+#include <sys/socket.h> /* socket, bind, listen, accept */
+#include <netinet/in.h> /* sockaddr_in, htons, INADDR_ANY */
+#include <arpa/inet.h>  /* inet_pton, inet_ntop */
+#include <sys/epoll.h>  /* epoll_create, epoll_ctl, epoll_wait */
 #include <fcntl.h>
 #include <string.h>
 #include <errno.h>
 #include <stdio.h>
+#include <signal.h>
 #include "common.h"
 
 int close_socket(int socketfd, int epollfd);
 
 int main()
 {
+    signal(SIGPIPE, SIG_IGN);
     int socket_fd, epoll_fd;
     int result = 1;
 
@@ -19,27 +21,56 @@ int main()
 
     // setup address
     struct sockaddr_in addr;
-    addr.sin_family = AF_INET; // IPv4
+    addr.sin_family = AF_INET;         // IPv4
     addr.sin_addr.s_addr = INADDR_ANY; // catch any address
-    addr.sin_port = htons(PORT); // on port
+    addr.sin_port = htons(PORT);       // on port
 
     socket_fd = socket(AF_INET, SOCK_STREAM, 0); // IPv4 - TCP - no flags
+    if (socket_fd == -1)
+    {
+        printf("Cannot create socket\n");
+        return -1;
+    }
     int enable = 1;
-    setsockopt(socket_fd, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable)); //the addr can be used again after closed 
-    result = bind(socket_fd, (const struct sockaddr *)&addr, sizeof(addr)); //bind addr to socket
-    if (result < 0)
+    result = setsockopt(socket_fd, SOL_SOCKET, SO_REUSEADDR, &enable, sizeof(enable)); // the addr can be used again after closed
+    if (result == -1)
+    {
+        printf("Cannot setsockopt\n");
+        close(socket_fd);
+        return -1;
+    }
+    result = bind(socket_fd, (const struct sockaddr *)&addr, sizeof(addr)); // bind addr to socket
+    if (result == -1)
     {
         printf("Cannot bind\n");
         close(socket_fd);
         return -1;
     }
 
+    result = listen(socket_fd, MAX_CLIENTS);
+    if (result == -1)
+    {
+        printf("Cannot listen to socket_fd\n");
+        close(socket_fd);
+        return -1;
+    }
+
     epoll_fd = epoll_create1(0);
+    if (epoll_fd == -1)
+    {
+        printf("Cannot create epoll fd\n");
+        close(socket_fd);
+        return -1;
+    }
     epoll_registration.events = EPOLLIN;
     epoll_registration.data.fd = socket_fd;
-    epoll_ctl(epoll_fd, EPOLL_CTL_ADD, socket_fd, &epoll_registration);
-
-    listen(socket_fd, MAX_CLIENTS);
+    result = epoll_ctl(epoll_fd, EPOLL_CTL_ADD, socket_fd, &epoll_registration);
+    if (result == -1)
+    {
+        printf("Cannot add socket_fd to epoll\n");
+        close(socket_fd);
+        return -1;
+    }
 
     while (1)
     {
@@ -53,17 +84,22 @@ int main()
                 int client_fd = accept(socket_fd, (struct sockaddr *)&addr, &addr_len);
                 if (client_fd < 0)
                     continue;
-                //int flag = fcntl(client_fd, F_GETFL, 0);
-                //fcntl(client_fd, F_SETFL, flag | O_NONBLOCK); 
+                // int flag = fcntl(client_fd, F_GETFL, 0);
+                // fcntl(client_fd, F_SETFL, flag | O_NONBLOCK);
                 epoll_registration.events = EPOLLIN;
                 epoll_registration.data.fd = client_fd;
-                epoll_ctl(epoll_fd, EPOLL_CTL_ADD, client_fd, &epoll_registration);
+                result = epoll_ctl(epoll_fd, EPOLL_CTL_ADD, client_fd, &epoll_registration);
+                if (result == -1)
+                {
+                    printf("Failed to ADD client_fd to epoll\n");
+                    continue;
+                }
                 printf("Connected with client %d\n", client_fd);
             }
             else
             {
                 char buffer[BUFFER_SIZE];
-                int n_read = recv(event_fd, buffer, sizeof(buffer), MSG_DONTWAIT);
+                ssize_t n_read = recv(event_fd, buffer, sizeof(buffer), 0);
                 if (n_read == 0) // peer closed connection
                 {
                     close_socket(event_fd, epoll_fd);
@@ -73,20 +109,31 @@ int main()
                 {
                     switch (errno)
                     {
-                        case EAGAIN:    // no data available
-                        case EINTR:     // interrupted by signal
-                            continue;
-                        default:
-                            close_socket(event_fd, epoll_fd);
-                            continue;
+                    case EAGAIN: // no data available //only occurs if NON_BLOCKING
+                    case EINTR:  // interrupted by signal
+                        continue;
+                    default:
+                        close_socket(event_fd, epoll_fd);
+                        continue;
                     }
                 }
-                printf("%d: %.*s", event_fd, n_read, buffer);
-                send(event_fd, buffer, n_read, 0);
+                printf("%d: %.*s", event_fd, (int)n_read, buffer);
+                result = 0;
+                do
+                {
+                    result = (int)send(event_fd, buffer + result, (size_t)n_read, 0);
+                    if (result == -1)
+                        break;
+                    n_read -= result;
+                } while (n_read > 0);
+                if (result == -1)
+                {
+                    printf("Failed to send\n");
+                    continue;
+                }
             }
         }
     }
-
 }
 
 int close_socket(int socketfd, int epollfd)
