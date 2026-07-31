@@ -1,13 +1,8 @@
-#include <sys/socket.h> /* socket, bind, listen, accept */
-#include <netinet/in.h> /* sockaddr_in, htons, INADDR_ANY */
-#include <arpa/inet.h>  /* inet_pton, inet_ntop */
 #include <sys/epoll.h>  /* epoll_create, epoll_ctl, epoll_wait */
 #include <fcntl.h>
 #include <string.h>
-#include <errno.h>
 #include <stdio.h>
-#include <signal.h>
-#include "common.h"
+#include "../common.h"
 
 int close_socket(int socketfd, int epollfd);
 

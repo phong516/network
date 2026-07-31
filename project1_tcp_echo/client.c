@@ -1,12 +1,7 @@
-#include <sys/socket.h>
-#include <netinet/in.h>
 #include <poll.h>
 #include <stdio.h>
 #include <string.h>
-#include <arpa/inet.h>
-#include <errno.h>
-#include <signal.h>
-#include "common.h"
+#include "../common.h"
 
 int main()
 {
