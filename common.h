@@ -4,6 +4,7 @@
 #include <netinet/in.h>
 #include <errno.h>
 #include <signal.h>
+#include <stdio.h>
 
 #define MAX_CLIENTS 10
 #define PORT 8080
