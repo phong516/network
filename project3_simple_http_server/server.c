@@ -1,7 +1,9 @@
+
 #include "../common.h"
 #include <sys/epoll.h>
 #include <pthread.h>
 #include <string.h>
+#include <fcntl.h>
 
 #define SLOTS MAX_CLIENTS
 #define WORKERS 2
@@ -138,6 +140,8 @@ int main()
                     printf("Cannot accept new connection\n");
                     continue;
                 }
+                int flags = fcntl(client_fd, F_GETFL, 0);
+                fcntl(client_fd, F_SETFL, flags | O_NONBLOCK);
                 epoll_registration.data.fd = client_fd;
                 epoll_registration.events = EPOLLIN;
                 if (epoll_ctl(epoll_fd, EPOLL_CTL_ADD, client_fd, &epoll_registration) == -1)
@@ -164,7 +168,7 @@ int main()
                 if (connection_index == -1)
                     continue;
                 struct connection *connection = &connections[connection_index];
-char *rx_buffer = connection->rx_buffer;
+                char *rx_buffer = connection->rx_buffer;
                 size_t *buffer_len = &connection->buffer_len;
                 if (*buffer_len >= BUFFER_SIZE)
                 {
@@ -175,30 +179,32 @@ char *rx_buffer = connection->rx_buffer;
                 if (bytes_received == 0)
                 {
                     close_connection(connection, epoll_fd);
+                    reset_connection(connection);
                     printf("Client %d disconnected\n", event_fd);
                 }
                 if (bytes_received < 0)
                 {
-                    if (errno == EINTR)
+                    if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)
                         continue;
                     close_connection(connection, epoll_fd);
+                    reset_connection(connection);
+                    printf("Client %d disconnected\n", event_fd);
                 }
                 *buffer_len += (size_t)bytes_received;
                 rx_buffer[*buffer_len] = '\0';
                 struct job job = {.fd = -1, .path = ""};
                 switch (parse_request(connection, &job))
                 {
-                    case PARSE_INCOMPLETE:
-                        break;
-                    case PARSE_INVALID:
-                        close_connection(connection, epoll_fd);
-                        printf("Client %d sent invalid request\n", event_fd);
-                        break;
-                    case PARSE_VALID:
-                        set_connection(connection, (struct connection){.state = CONNECTION_HANDLING, .fd = event_fd, .buffer_len = *buffer_len});
-                        job_queue_push(&queue, job);
-                        reset_connection(connection);
-                        break;
+                case PARSE_INCOMPLETE:
+                    break;
+                case PARSE_INVALID:
+                    close_connection(connection, epoll_fd);
+                    printf("Client %d sent invalid request\n", event_fd);
+                    break;
+                case PARSE_VALID:
+                    set_connection(connection, (struct connection){.state = CONNECTION_HANDLING, .fd = event_fd, .buffer_len = *buffer_len});
+                    job_queue_push(&queue, job);
+                    break;
                 }
             }
         }
@@ -290,7 +296,7 @@ enum parse_result parse_request(const struct connection *connection, struct job 
     size_t request_len = (size_t)(line_end - buffer);
     memcpy(job->path, uri, request_len);
     job->path[request_len] = '\0';
-    job->fd = connection->fd; 
+    job->fd = connection->fd;
     return PARSE_VALID;
 }
 
@@ -298,7 +304,7 @@ void job_queue_init(struct job_queue *queue)
 {
     queue->head = 0;
     queue->count = 0;
-    pthread_mutex_init(&queue->mutex, NULL);    
+    pthread_mutex_init(&queue->mutex, NULL);
     pthread_cond_init(&queue->not_full_cond, NULL);
     pthread_cond_init(&queue->not_empty_cond, NULL);
 }
@@ -334,7 +340,6 @@ void *worker_thread(void *arg)
     {
         struct job job = job_queue_pop(queue);
         handle_job(&job);
-        close(job.fd);
     }
 }
 
@@ -356,8 +361,7 @@ void handle_job(const struct job *job)
         "\r\n"
         "%s",
         (int)body_len,
-        body
-    );
+        body);
     ssize_t total_bytes_sent = 0;
     do
     {
