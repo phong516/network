@@ -24,7 +24,7 @@ struct connection
     enum connection_state state;
     int fd;
     char rx_buffer[BUFFER_SIZE + 1];
-    int buffer_len;
+    size_t buffer_len;
 };
 
 struct worker
@@ -165,13 +165,13 @@ int main()
                     continue;
                 struct connection *connection = &connections[connection_index];
 char *rx_buffer = connection->rx_buffer;
-                int *buffer_len = &connection->buffer_len;
+                size_t *buffer_len = &connection->buffer_len;
                 if (*buffer_len >= BUFFER_SIZE)
                 {
                     close_connection(connection, epoll_fd);
                     printf("Client %d sent too much data\n", event_fd);
                 }
-                int bytes_received = recv(event_fd, rx_buffer + *buffer_len, BUFFER_SIZE - *buffer_len, 0);
+                ssize_t bytes_received = recv(event_fd, rx_buffer + *buffer_len, BUFFER_SIZE - *buffer_len, 0);
                 if (bytes_received == 0)
                 {
                     close_connection(connection, epoll_fd);
@@ -183,7 +183,7 @@ char *rx_buffer = connection->rx_buffer;
                         continue;
                     close_connection(connection, epoll_fd);
                 }
-                *buffer_len += bytes_received;
+                *buffer_len += (size_t)bytes_received;
                 rx_buffer[*buffer_len] = '\0';
                 struct job job = {.fd = -1, .path = ""};
                 switch (parse_request(connection, &job))
@@ -196,7 +196,8 @@ char *rx_buffer = connection->rx_buffer;
                         break;
                     case PARSE_VALID:
                         set_connection(connection, (struct connection){.state = CONNECTION_HANDLING, .fd = event_fd, .buffer_len = *buffer_len});
-                        push_job(&job);
+                        job_queue_push(&queue, job);
+                        reset_connection(connection);
                         break;
                 }
             }
@@ -273,7 +274,6 @@ int get_fd_connection(const struct connection *connections, int fd)
 enum parse_result parse_request(const struct connection *connection, struct job *job)
 {
     const char *buffer = connection->rx_buffer;
-    int len = connection->buffer_len;
     char *header_end = strstr(buffer, "\r\n\r\n");
     if (header_end == NULL)
         return PARSE_INCOMPLETE;
@@ -287,7 +287,7 @@ enum parse_result parse_request(const struct connection *connection, struct job 
         return PARSE_INVALID;
     if (strcmp(method, "GET") != 0)
         return PARSE_INVALID;
-    size_t request_len = line_end - buffer;
+    size_t request_len = (size_t)(line_end - buffer);
     memcpy(job->path, uri, request_len);
     job->path[request_len] = '\0';
     job->fd = connection->fd; 
@@ -334,10 +334,37 @@ void *worker_thread(void *arg)
     {
         struct job job = job_queue_pop(queue);
         handle_job(&job);
+        close(job.fd);
     }
 }
 
 void handle_job(const struct job *job)
 {
+    int fd = job->fd;
+    char body[128];
+    snprintf(body, sizeof(body), "HELLO WORLD %d", fd);
+    size_t body_len = strlen(body); // 11 bytes
 
+    // Format the HTTP response headers and body
+    char response[256];
+    int response_len = snprintf(
+        response, sizeof(response),
+        "HTTP/1.1 200 OK\r\n"
+        "Content-Type: text/plain\r\n"
+        "Content-Length: %d\r\n"
+        "Connection: close\r\n"
+        "\r\n"
+        "%s",
+        (int)body_len,
+        body
+    );
+    ssize_t total_bytes_sent = 0;
+    do
+    {
+        ssize_t bytes_sent = send(fd, response + total_bytes_sent, (size_t)response_len, 0);
+        if (bytes_sent <= 0)
+            break;
+        total_bytes_sent += bytes_sent;
+        response_len -= (int)bytes_sent;
+    } while (response_len > 0);
 }
